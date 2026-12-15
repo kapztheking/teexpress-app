@@ -9,6 +9,8 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - cursor/teexpress-shop-bf09
 jobs:
   unit:
     runs-on: ubuntu-latest
