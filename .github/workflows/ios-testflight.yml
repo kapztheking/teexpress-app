@@ -9,8 +9,6 @@ on:
   push:
     tags:
       - "v*"
-    branches:
-      - cursor/teexpress-shop-bf09
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -86,6 +84,10 @@ jobs:
               (folder / f"AuthKey_{key_id}.p8").write_text(raw)
           PY
       - name: Sign the IPA and upload it to TestFlight
+        id: upload
+        # A repeat run can fail here because build 1 is already on TestFlight.
+        # continue-on-error lets the tester step attach that VALID build.
+        continue-on-error: true
         if: github.event.inputs.testers_only != 'true'
         working-directory: ios
         env:

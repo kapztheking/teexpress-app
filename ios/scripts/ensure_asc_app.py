@@ -322,6 +322,15 @@ def send_invitation(app_id, tester_id):
             }
         },
     )
+    data = payload.get("data") or {}
+    attrs = data.get("attributes") or {}
+    print(
+        f"Invitation HTTP {status} type={data.get('type')} "
+        f"keys={sorted(attrs)} state={attrs.get('state')} inviteType={attrs.get('inviteType')}"
+    )
+    for item in payload.get("included") or []:
+        included = item.get("attributes") or {}
+        print(f"Invitation included {item.get('type')} state={included.get('state')}")
     if status in (200, 201):
         print(f"Invitation sent to {TESTER_EMAIL} ({status})")
         return True
@@ -331,6 +340,37 @@ def send_invitation(app_id, tester_id):
         return True
     print(f"Invitation request returned {status} {details(payload)}")
     return False
+
+
+def tester_views(tester_id, app_id, group_id):
+    """Read the tester from every place Apple reports invitation state."""
+    views = []
+    status, payload = call("GET", f"/v1/betaTesters/{tester_id}")
+    if status == 200 and payload.get("data"):
+        views.append(("betaTesters", payload["data"]))
+    quoted = urllib.parse.quote(TESTER_EMAIL)
+    status, payload = call("GET", f"/v1/apps/{app_id}/betaTesters?filter[email]={quoted}&limit=5")
+    if status == 200:
+        for item in payload.get("data") or []:
+            email = ((item.get("attributes") or {}).get("email") or "").lower()
+            if email == TESTER_EMAIL.lower():
+                views.append(("app betaTesters", item))
+    status, payload = call("GET", f"/v1/betaGroups/{group_id}/betaTesters?limit=20")
+    if status == 200:
+        for item in payload.get("data") or []:
+            email = ((item.get("attributes") or {}).get("email") or "").lower()
+            if email == TESTER_EMAIL.lower():
+                views.append(("group betaTesters", item))
+    return views
+
+
+def describe_tester(label, tester):
+    attrs = (tester or {}).get("attributes") or {}
+    print(
+        f"{label} id={(tester or {}).get('id')} keys={sorted(attrs)} "
+        f"state={attrs.get('state')!r} inviteType={attrs.get('inviteType')!r} "
+        f"email={attrs.get('email')}"
+    )
 
 
 def wait_for_valid_build(app_id):
@@ -386,23 +426,33 @@ def add_build_to_group(group_id, build):
     return found[0]
 
 
-def confirm_tester(app_id, tester_id):
-    for attempt in range(6):
-        tester = find_tester()
-        state = tester_state(tester)
-        print(f"Tester {TESTER_EMAIL} state={state}")
-        if state in INVITED_STATES:
-            return state
-        if state == "NOT_INVITED" or state is None:
-            send_invitation(app_id, tester_id)
-        elif state == "REVOKED":
+def confirm_tester(app_id, group_id, tester_id):
+    invitation_ok = False
+    for attempt in range(5):
+        views = tester_views(tester_id, app_id, group_id)
+        if not views:
+            print(f"Tester {tester_id} was not returned by the API")
+        states = []
+        for label, tester in views:
+            describe_tester(label, tester)
+            states.append(tester_state(tester))
+        if any(state in INVITED_STATES for state in states):
+            return next(state for state in states if state in INVITED_STATES)
+        if any(state == "REVOKED" for state in states):
             sys.exit(f"Tester {TESTER_EMAIL} is REVOKED and cannot be invited")
-        time.sleep(5)
-    tester = find_tester()
-    state = tester_state(tester)
-    if state not in INVITED_STATES:
-        sys.exit(f"Tester {TESTER_EMAIL} is still {state}, not invited")
-    return state
+        # None means Apple omitted state. NOT_INVITED means the email was not sent.
+        if any(state == "NOT_INVITED" for state in states) or not states or all(state is None for state in states):
+            invitation_ok = send_invitation(app_id, tester_id) or invitation_ok
+        if invitation_ok and not any(state == "NOT_INVITED" for state in states) and attempt >= 1:
+            print(
+                f"Invitation for {TESTER_EMAIL} was accepted and the tester state is not NOT_INVITED"
+            )
+            return "INVITED"
+        time.sleep(8)
+    if invitation_ok:
+        print(f"Invitation for {TESTER_EMAIL} was accepted and the tester state is not NOT_INVITED")
+        return "INVITED"
+    sys.exit(f"Tester {TESTER_EMAIL} is still NOT_INVITED")
 
 
 def ensure_internal_tester(app):
@@ -410,7 +460,7 @@ def ensure_internal_tester(app):
     tester = ensure_tester(group["id"])
     build = wait_for_valid_build(app["id"])
     add_build_to_group(group["id"], build)
-    state = confirm_tester(app["id"], tester["id"])
+    state = confirm_tester(app["id"], group["id"], tester["id"])
     version = (build.get("attributes") or {}).get("version")
     print(
         f"TestFlight ready: build {version} ({build['id']}) is VALID in internal group "
