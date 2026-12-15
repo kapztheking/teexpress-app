@@ -1,0 +1,113 @@
+name: iOS TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      testers_only:
+        description: Skip the IPA upload and only assign the latest VALID build
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+    branches:
+      - cursor/teexpress-shop-bf09
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter test
+  app-record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Register the bundle id and confirm the app record
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet "pyjwt[crypto]"
+          python3 ios/scripts/ensure_asc_app.py
+  testflight:
+    needs: [unit, app-record]
+    # Same Intel pool as the unsigned iOS check. macos-latest is arm64 and is
+    # being cancelled before a runner is assigned.
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          selected=""
+          for app in $(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V); do
+            if [ -d "$app/Contents/Developer" ]; then
+              selected="$app"
+            fi
+          done
+          if [ -z "$selected" ]; then
+            echo "This runner has no Xcode 26. App Store Connect rejects the iOS 18 SDK."
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "$selected"
+          xcodebuild -version
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter test
+      - name: Prepare the iOS project and Swift packages
+        if: github.event.inputs.testers_only != 'true'
+        run: flutter build ios --config-only --release --no-codesign
+      - name: Prepare the App Store Connect API key
+        if: github.event.inputs.testers_only != 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, base64, pathlib
+          raw = os.environ["ASC_KEY_P8"].strip()
+          if "PRIVATE KEY" not in raw:
+              raw = base64.b64decode(raw).decode()
+          if not raw.endswith("\n"):
+              raw += "\n"
+          key_id = os.environ["ASC_KEY_ID"].strip()
+          for folder in (pathlib.Path.home() / "private_keys", pathlib.Path.home() / ".private_keys", pathlib.Path.cwd() / "ios" / "private_keys"):
+              folder.mkdir(parents=True, exist_ok=True)
+              (folder / f"AuthKey_{key_id}.p8").write_text(raw)
+          PY
+      - name: Sign the IPA and upload it to TestFlight
+        if: github.event.inputs.testers_only != 'true'
+        working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/asc-venv
+          /tmp/asc-venv/bin/pip install --quiet "pyjwt[crypto]"
+          /tmp/asc-venv/bin/python scripts/ensure_asc_app.py --reset-distribution-certs
+          bundle install
+          bundle exec fastlane beta
+      - name: Add the build to Team and invite the account holder
+        working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/asc-venv
+          /tmp/asc-venv/bin/pip install --quiet "pyjwt[crypto]"
+          /tmp/asc-venv/bin/python scripts/ensure_asc_app.py --testers

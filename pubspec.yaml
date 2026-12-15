@@ -1,0 +1,47 @@
+name: teexpress
+description: Tee Xpress shop for custom tees, hoodies and sweatshirts.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  material_ui: ^1.14.0
+  cached_network_image: ^3.4.1
+  flutter_widget_from_html_core: ^0.17.0
+  http: ^1.6.0
+  path_provider: ^2.1.5
+  shared_preferences: ^2.5.3
+  url_launcher: ^6.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand/logo.png
+  fonts:
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-400.ttf
+          weight: 400
+        - asset: assets/fonts/Outfit-500.ttf
+          weight: 500
+        - asset: assets/fonts/Outfit-600.ttf
+          weight: 600
+        - asset: assets/fonts/Outfit-700.ttf
+          weight: 700
+
+flutter_launcher_icons:
+  android: false
+  ios: true
+  image_path: assets/brand/app_icon.png
+  remove_alpha_ios: true
